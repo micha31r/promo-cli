@@ -1,0 +1,26 @@
+[project]
+name = "promo-cli"
+version = "0.1.0"
+description = "Browse the offers in your Gmail promotions that you can still use."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "keyring>=25",
+    "textual>=8.2",
+]
+
+[project.scripts]
+promo = "promo.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.15"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "promo"
+module-root = ""
