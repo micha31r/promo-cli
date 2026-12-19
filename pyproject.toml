@@ -1,12 +1,12 @@
 [project]
 name = "promo-cli"
 version = "0.1.0"
-description = "Browse the offers in your Gmail promotions that you can still use."
+description = "Find the offers in your Gmail promotions that you can still use."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "keyring>=25",
-    "textual>=8.2",
+    "rich>=13",
 ]
 
 [project.scripts]

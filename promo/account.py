@@ -1,18 +1,24 @@
-import getpass
 import imaplib
 import json
+import locale
 import os
+import re
 import webbrowser
+from pathlib import Path
 
 import keyring
 from keyring.errors import KeyringError
+from rich.markup import escape
 
-from promo import extract, gmail, store
+from promo import extract, fx, gmail, output, store
+from promo.output import NAME
 
 KEYRING_SERVICE = "promo-cli"
 PASSWORD_ATTEMPTS = 3
 APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords"
 TWO_STEP_URL = "https://myaccount.google.com/signinoptions/two-step-verification"
+DEFAULT_CURRENCY = "USD"
+INDENT = 3
 
 
 class SetupNeeded(Exception):
@@ -23,42 +29,80 @@ def config_file():
     return store.data_dir() / "config.json"
 
 
-def saved_address() -> str | None:
+def read_config() -> dict:
     path = config_file()
     if not path.exists():
-        return None
-    return json.loads(path.read_text()).get("gmail_address")
+        return {}
+    return json.loads(path.read_text())
 
 
-def saved_password(address: str) -> str | None:
+def update_config(**changes: str | None) -> None:
+    """
+    Merge `changes` into the config file; a value of None removes that setting. The file
+    can hold the app password, so it is created readable by the owner only.
+    """
+    config = {**read_config(), **changes}
+    config = {key: value for key, value in config.items() if value is not None}
+
+    path = config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(descriptor, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        handle.write(json.dumps(config, indent=1))
+
+
+def saved_login() -> tuple[str | None, str | None]:
+    config = read_config()
+    address = config.get("gmail_address")
+    if not address:
+        return None, None
+
     try:
-        return keyring.get_password(KEYRING_SERVICE, address)
+        password = keyring.get_password(KEYRING_SERVICE, address)
     except KeyringError:
-        return None
+        password = None
+    return address, password or config.get("gmail_app_password")
+
+
+def save_login(address: str, password: str) -> str:
+    """
+    Save to the system keychain, or to the config file when the keychain refuses.
+    Returns a description of where the password went.
+    """
+    try:
+        keyring.set_password(KEYRING_SERVICE, address, password)
+    except KeyringError:
+        update_config(gmail_address=address, gmail_app_password=password)
+        shown_path = str(config_file()).replace(str(Path.home()), "~", 1)
+        return f"{shown_path}, readable only by you"
+
+    update_config(gmail_address=address, gmail_app_password=None)
+    return "your keychain"
 
 
 def gmail_login() -> tuple[str, str]:
     """
-    Environment variables win over the saved login, for machines without a keychain.
+    Environment variables win over the saved login, for machines set up without
+    `promo setup`.
     """
     address = os.environ.get("PROMO_GMAIL_ADDRESS", "").strip()
     password = os.environ.get("PROMO_GMAIL_APP_PASSWORD", "").strip()
     if address and password:
         return address, password
 
-    address = saved_address()
-    password = saved_password(address) if address else None
-    if not password:
-        raise SetupNeeded("Gmail isn't connected yet. Run `promo setup`.")
+    address, password = saved_login()
+    if not address or not password:
+        raise SetupNeeded("Connect Gmail first: run `promo setup`.")
     return address, password
 
 
-def save_login(address: str, password: str) -> None:
-    keyring.set_password(KEYRING_SERVICE, address, password)
-
-    path = config_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"gmail_address": address}, indent=1))
+def main_currency() -> str:
+    return (
+        os.environ.get("PROMO_CURRENCY", "").strip().upper()
+        or read_config().get("currency")
+        or DEFAULT_CURRENCY
+    )
 
 
 def count_promos(address: str, password: str, days: int) -> int:
@@ -66,80 +110,122 @@ def count_promos(address: str, password: str, days: int) -> int:
         return len(mailbox.search(gmail.search_query(gmail.DEFAULT_QUERY, days)))
 
 
-def confirm(question: str, default: bool = True) -> bool:
-    hint = "[Y/n]" if default else "[y/N]"
-    answer = input(f"{question} {hint} ").strip().lower()
-    if not answer:
-        return default
-    return answer.startswith("y")
-
-
 def setup(days: int) -> int | None:
     """
-    Walk through connecting Claude Code and Gmail. Returns how many promo emails the last
-    `days` days hold, or None when setup didn't finish.
+    Connect Claude Code and Gmail. Returns how many promo emails the last `days` days
+    hold, or None when setup stopped early.
     """
-    print("1. Claude Code")
+    output.heading("1. Claude Code")
     if not check_claude():
         return None
 
-    print("\n2. Gmail")
-    return connect_gmail(days)
+    output.heading("2. Gmail")
+    count = connect_gmail(days)
+    if count is None:
+        return None
+
+    output.heading("3. Currency")
+    choose_currency()
+    return count
 
 
 def check_claude() -> bool:
-    print("  Checking that Claude Code answers...", flush=True)
     try:
-        extract.run_claude("Reply with the word OK.")
+        with output.status("Checking Claude Code"):
+            extract.run_claude("Reply with the word OK.")
     except extract.ClaudeError as error:
-        print(f"  Claude Code didn't answer: {error}")
-        print("  Run `claude`, log in with /login, then run `promo setup` again.")
+        output.fail(f"Claude Code didn't respond: {escape(str(error))}", INDENT)
+        output.note("Log in by running `claude`, then run `promo setup` again.", INDENT + 2)
         return False
 
-    print("  Claude Code is ready. promo uses your Claude subscription, not API credits.")
+    output.done("Claude Code is ready.", INDENT)
+    output.note(
+        f"{NAME} uses your Claude subscription instead of additional API credits.",
+        INDENT + 2,
+    )
     return True
 
 
 def connect_gmail(days: int) -> int | None:
-    address = saved_address()
-    password = saved_password(address) if address else None
-    if password and not confirm(f"  Gmail is connected as {address}. Connect again?", False):
-        count = count_promos(address, password, days)
-        print(f"  Still connected. {count} promo emails in the last {days} days.")
+    address, password = saved_login()
+    question = f"Gmail is connected as {escape(address or '')}. Connect a different account?"
+    if password and not output.confirm(" " * INDENT + question, default=False):
+        with output.status("Connecting to Gmail"):
+            count = count_promos(address, password, days)
+        output.done(f"Connected to {escape(address)}.", INDENT)
+        output.note(f"{count} promo emails from the last {days} days.", INDENT + 2)
         return count
 
-    print("  promo reads Gmail with an app password: a password only promo uses, which you")
-    print("  can revoke at any time. Google needs 2-Step Verification on to create one.")
-    address = input("  Gmail address: ").strip()
-
-    if confirm("  Open Google's app password page in your browser?"):
+    output.say(
+        f"Create an app password for {NAME} to connect to your Gmail without requiring "
+        "your password.",
+        INDENT,
+    )
+    address = output.ask(" " * INDENT + "Gmail address: ")
+    if output.confirm(" " * INDENT + "Open the app password page in your browser?"):
         webbrowser.open(APP_PASSWORDS_URL)
     else:
-        print(f"  Open {APP_PASSWORDS_URL}")
-    print('  Name the password "promo", click Create and copy the 16-character password.')
-    print("  If Google says app passwords aren't available, turn on 2-Step Verification:")
-    print(f"  {TWO_STEP_URL}")
+        output.say(APP_PASSWORDS_URL, INDENT)
+    output.say('Name it "promo-cli", click Create, then paste the password here.', INDENT)
+    output.note(f"App passwords require 2-Step Verification: {TWO_STEP_URL}", INDENT + 2)
 
     for _ in range(PASSWORD_ATTEMPTS):
-        password = getpass.getpass("  App password (hidden): ").replace(" ", "")
-        print("  Checking with Gmail...", flush=True)
+        password = output.ask_secret(" " * INDENT + "App password: ").replace(" ", "")
         try:
-            count = count_promos(address, password, days)
+            with output.status("Connecting to Gmail"):
+                count = count_promos(address, password, days)
         except imaplib.IMAP4.error:
-            print("  Gmail rejected that address and password. Paste the password again.")
+            output.fail("Gmail rejected this password. Paste it again.", INDENT)
+            continue
+
+        location = save_login(address, password)
+        output.done(f"Connected to {escape(address)}.", INDENT)
+        output.note(f"{count} promo emails from the last {days} days.", INDENT + 2)
+        output.note(f"Password saved in {escape(location)}.", INDENT + 2)
+        return count
+
+    output.fail(f"Gmail rejected the password {PASSWORD_ATTEMPTS} times.", INDENT)
+    output.note(
+        "Check the address and run `promo setup` again. Work and school accounts can block "
+        "app passwords.",
+        INDENT + 2,
+    )
+    return None
+
+
+def choose_currency() -> None:
+    default = read_config().get("currency") or locale_currency()
+    hint = f" [dim]\\[{default}][/]" if default else ", such as USD or EUR"
+    while True:
+        answer = output.ask(" " * INDENT + f"Main currency{hint}: ").upper() or default
+        if not answer or not re.fullmatch(r"[A-Z]{3}", answer):
+            output.fail("Enter a 3-letter currency code, such as USD.", INDENT)
             continue
 
         try:
-            save_login(address, password)
-        except KeyringError as error:
-            print(f"  Connected, but this machine has no keychain to save to: {error}")
-            print("  Set PROMO_GMAIL_ADDRESS and PROMO_GMAIL_APP_PASSWORD instead (see README).")
-            return None
+            with output.status("Checking exchange rates"):
+                fx.fetch(answer)
+        except fx.UnknownCurrency as error:
+            output.fail(escape(str(error)), INDENT)
+            continue
+        break
 
-        print(f"  Connected. {count} promo emails in the last {days} days.")
-        print("  The app password is saved in your system keychain.")
-        return count
+    update_config(currency=answer)
+    output.done(f"Amounts show in {answer}.", INDENT)
+    output.note("Other currencies convert at daily rates from frankfurter.dev.", INDENT + 2)
 
-    print(f"  Gmail rejected the login {PASSWORD_ATTEMPTS} times. Check the address, then run")
-    print("  `promo setup` again. Work and school accounts can block app passwords.")
-    return None
+
+def locale_currency() -> str | None:
+    """
+    Read the currency of the user's locale, such as NZD for en_NZ, then restore the
+    process's own setting.
+    """
+    saved = locale.setlocale(locale.LC_MONETARY)
+    try:
+        locale.setlocale(locale.LC_MONETARY, "")
+        code = locale.localeconv()["int_curr_symbol"].strip()
+    except locale.Error:
+        return None
+    finally:
+        locale.setlocale(locale.LC_MONETARY, saved)
+    return code if re.fullmatch(r"[A-Z]{3}", code) else None

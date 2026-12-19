@@ -2,12 +2,14 @@ import fcntl
 import json
 import os
 import re
-from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
 from promo.gmail import Email
+
+# Saved offers from an older version lack fields that filters rely on.
+VERSION = 2
 
 
 class StoreBusy(Exception):
@@ -24,6 +26,7 @@ def data_file() -> Path:
 
 def empty() -> dict:
     return {
+        "version": VERSION,
         "account": None,
         "analysed_at": None,
         "read": {},
@@ -32,10 +35,18 @@ def empty() -> dict:
 
 
 def load() -> dict:
+    """
+    Data saved by an older version comes back empty, so `promo analyse` reads every email
+    again and records the current fields.
+    """
     path = data_file()
     if not path.exists():
         return empty()
-    return {**empty(), **json.loads(path.read_text())}
+
+    data = json.loads(path.read_text())
+    if data.get("version") != VERSION:
+        return empty()
+    return {**empty(), **data}
 
 
 def save(data: dict) -> None:
@@ -57,7 +68,7 @@ def lock():
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise StoreBusy("Another `promo analyse` is already running.")
+            raise StoreBusy("`promo analyse` is already running in another terminal.")
         yield
 
 
@@ -114,44 +125,6 @@ def dedupe(offers: list[dict]) -> list[dict]:
             key = (offer["domain"], "title", re.sub(r"[^a-z0-9]+", " ", offer["title"].lower()))
         newest[key] = offer
     return list(newest.values())
-
-
-def search(offers: list[dict], query: str) -> list[dict]:
-    words = query.lower().split()
-    return [offer for offer in offers if all(word in haystack(offer) for word in words)]
-
-
-def haystack(offer: dict) -> str:
-    fields = [
-        offer["store"],
-        offer["domain"],
-        offer["title"],
-        offer["code"] or "",
-        offer["conditions"],
-        " ".join(offer["tags"]),
-    ]
-    return " ".join(fields).lower()
-
-
-def end_order(offer: dict) -> tuple:
-    return (offer["expires"] is None, offer["expires"] or "", offer["title"].lower())
-
-
-def by_store(offers: list[dict]) -> list[tuple[str, list[dict]]]:
-    """
-    Group offers by sender domain, labelled with the store name Claude used most often,
-    since separate batches can name the same store differently.
-    """
-    groups = defaultdict(list)
-    for offer in offers:
-        groups[offer["domain"]].append(offer)
-
-    labelled = []
-    for group in groups.values():
-        names = Counter(offer["store"] for offer in group if offer["store"])
-        label = names.most_common(1)[0][0] if names else group[0]["domain"]
-        labelled.append((label, sorted(group, key=end_order)))
-    return sorted(labelled, key=lambda pair: pair[0].lower())
 
 
 def store_count(offers: list[dict]) -> int:

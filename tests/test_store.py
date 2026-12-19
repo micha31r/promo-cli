@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 
 from promo import store
+from promo.extract import FLAGS
 from promo.gmail import Email
 
 TODAY = date(2026, 12, 19)
@@ -13,9 +14,14 @@ def offer(**fields) -> dict:
         "store": "Nike",
         "title": "25% off sitewide",
         "code": "SNOW25",
+        "percent_off": 25,
+        "amount_off": None,
+        "min_spend": None,
+        "currency": None,
         "starts": None,
         "expires": "2026-12-24",
         "conditions": "",
+        "flags": {name: False for name in FLAGS},
         "tags": ["shoes", "footwear"],
         "domain": "nike.com",
         "email_id": "a1",
@@ -90,31 +96,6 @@ def test_add_batch_marks_emails_without_offers_as_read():
     assert data["offers"] == []
 
 
-def test_by_store_groups_by_domain_with_the_most_common_name():
-    offers = [
-        offer(store="NIKE", title="b", expires=None),
-        offer(store="Nike", title="a", expires="2026-12-30", code="A"),
-        offer(store="Nike", title="c", expires="2026-12-21", code="C"),
-        offer(store="Adidas", domain="adidas.com"),
-    ]
-
-    groups = store.by_store(offers)
-
-    assert [label for label, _ in groups] == ["Adidas", "Nike"]
-    assert [item["title"] for item in groups[1][1]] == ["c", "a", "b"]
-
-
-def test_search_needs_every_word_and_checks_tags():
-    offers = [
-        offer(),
-        offer(store="Uniqlo", domain="uniqlo.com", title="$10 off $75", tags=["clothing"]),
-    ]
-
-    assert store.search(offers, "footwear") == [offers[0]]
-    assert store.search(offers, "nike clothing") == []
-    assert store.search(offers, "") == offers
-
-
 def test_save_and_load_round_trip(promo_home):
     data = store.empty()
     data["offers"].append(offer())
@@ -123,6 +104,12 @@ def test_save_and_load_round_trip(promo_home):
 
     assert store.load() == data
     assert not (promo_home / "promos.tmp").exists()
+
+
+def test_load_starts_over_when_the_saved_format_is_older(promo_home):
+    (promo_home / "promos.json").write_text('{"read": {"a1": "2026-12-17"}, "offers": []}')
+
+    assert store.load() == store.empty()
 
 
 def test_lock_refuses_a_second_run():

@@ -25,9 +25,14 @@ def raw_offer(**fields) -> dict:
         "store": " Nike ",
         "title": "25% off sitewide",
         "code": "SNOW25",
+        "percent_off": 25,
+        "amount_off": None,
+        "min_spend": None,
+        "currency": None,
         "starts": None,
         "expires": "2026-12-24",
         "conditions": "",
+        "flags": {name: False for name in extract.FLAGS},
         "tags": ["Shoes", " Footwear ", ""],
     }
     return {**defaults, **fields}
@@ -43,17 +48,60 @@ def test_email_block_escapes_text_that_could_close_the_tag():
 
 
 def test_clean_offer_normalizes_fields():
-    cleaned = extract.clean_offer(raw_offer(code="  ", expires="Dec 24", starts="2026-02-30"))
+    raw = raw_offer(
+        code="  ",
+        percent_off=None,
+        amount_off=10,
+        min_spend=75,
+        currency="usd",
+        expires="Dec 24",
+        starts="2026-02-30",
+        flags={"free_shipping": True, "members": "yes"},
+    )
+
+    cleaned = extract.clean_offer(raw)
 
     assert cleaned == {
         "store": "Nike",
         "title": "25% off sitewide",
         "code": None,
+        "percent_off": None,
+        "amount_off": 10,
+        "min_spend": 75,
+        "currency": "USD",
         "starts": None,
         "expires": None,
         "conditions": "",
+        "flags": {name: name == "free_shipping" for name in extract.FLAGS},
         "tags": ["shoes", "footwear"],
     }
+
+
+def test_clean_offer_drops_impossible_numbers_and_currencies():
+    raw = raw_offer(percent_off=150, amount_off=-5, min_spend=True, currency="dollars")
+
+    cleaned = extract.clean_offer(raw)
+
+    assert cleaned["percent_off"] is None
+    assert cleaned["amount_off"] is None
+    assert cleaned["min_spend"] is None
+    assert cleaned["currency"] is None
+
+
+def test_extract_prompt_names_the_main_currency_and_defines_every_flag(monkeypatch):
+    prompts = []
+
+    def fake_claude(prompt, schema=None):
+        prompts.append(prompt)
+        return {"structured_output": {"emails": []}}
+
+    monkeypatch.setattr(extract, "run_claude", fake_claude)
+
+    extract.extract_offers([make_email("a1")], TODAY, "NZD")
+
+    assert "main currency is NZD" in prompts[0]
+    for name, description in extract.FLAGS.items():
+        assert f"{name}: {description}" in prompts[0]
 
 
 def test_extract_offers_keeps_only_requested_ids(monkeypatch):
@@ -67,7 +115,7 @@ def test_extract_offers_keeps_only_requested_ids(monkeypatch):
     }
     monkeypatch.setattr(extract, "run_claude", lambda prompt, schema=None: reply)
 
-    results = extract.extract_offers([make_email("a1"), make_email("b2")], TODAY)
+    results = extract.extract_offers([make_email("a1"), make_email("b2")], TODAY, "USD")
 
     assert list(results) == ["a1"]
     assert results["a1"][0]["code"] == "SNOW25"
@@ -77,7 +125,7 @@ def test_extract_offers_rejects_a_reply_without_offers(monkeypatch):
     monkeypatch.setattr(extract, "run_claude", lambda prompt, schema=None: {"result": "hi"})
 
     with pytest.raises(extract.ClaudeError):
-        extract.extract_offers([make_email("a1")], TODAY)
+        extract.extract_offers([make_email("a1")], TODAY, "USD")
 
 
 def test_run_claude_is_locked_down_and_never_bills_api_credits(monkeypatch):
