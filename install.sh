@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs promo-cli, then starts its guided setup.
 #
-#   curl -fsSL https://raw.githubusercontent.com/micha31r/promo-cli/main/install.sh | sh
+#   curl -fsSL https://github.com/micha31r/promo-cli/raw/main/install.sh | sh
 #
 # Running it again updates promo-cli to the latest version.
 set -eu
