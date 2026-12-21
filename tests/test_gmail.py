@@ -6,7 +6,6 @@ from promo import gmail
 REF = gmail.Ref(
     uid="7",
     id="18c2f0a1b2c3d4e5",
-    thread_id="18c2f0a1b2c3d4e5",
     received=datetime(2026, 12, 17, 9, 30, tzinfo=timezone.utc),
 )
 
@@ -45,7 +44,7 @@ def test_trim_removes_invisible_padding_footer_lines_and_repeats():
 
 
 def test_trim_keeps_fine_print_after_the_head():
-    filler = "\n".join(f"Product line {number} with a long description" for number in range(300))
+    filler = "\n".join(f"Product line {number} with a long description" for number in range(600))
     text = f"{filler}\nSome closing words\nOffer valid through 12/31/2026."
 
     trimmed = gmail.trim(text)
@@ -71,6 +70,7 @@ def test_parse_email_prefers_html_and_reads_headers():
     parsed = gmail.parse_email(raw, REF)
 
     assert parsed.sender == "Nike <news@email.nike.com>"
+    assert parsed.address == "news@email.nike.com"
     assert parsed.domain == "nike.com"
     assert parsed.subject == "Holiday sale starts now"
     assert parsed.received == "2026-12-17"
@@ -85,7 +85,7 @@ def test_parse_email_falls_back_to_plain_text():
 
 def test_parse_ref_reads_gmail_ids_as_hex():
     line = (
-        b'12 (X-GM-THRID 1786543210987654321 X-GM-MSGID 1786543210987654322 '
+        b'12 (X-GM-MSGID 1786543210987654322 '
         b'INTERNALDATE " 7-Dec-2026 18:04:11 +0000" UID 4521)'
     )
 
@@ -93,8 +93,13 @@ def test_parse_ref_reads_gmail_ids_as_hex():
 
     assert ref.uid == "4521"
     assert ref.id == format(1786543210987654322, "x")
-    assert ref.thread_id == format(1786543210987654321, "x")
     assert ref.received.date().isoformat() == "2026-12-07"
+
+
+def test_message_link_opens_the_email_in_its_account():
+    link = gmail.message_link("you@gmail.com", "18c2f0a1b2c3d4e5")
+
+    assert link == "https://mail.google.com/mail/u/you@gmail.com/#all/18c2f0a1b2c3d4e5"
 
 
 def test_all_mail_name_is_found_by_its_flag():

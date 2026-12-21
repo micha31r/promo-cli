@@ -8,12 +8,22 @@ from email import policy
 from email.message import EmailMessage
 from email.utils import parseaddr
 from html.parser import HTMLParser
+from urllib import parse
 
 IMAP_HOST = "imap.gmail.com"
-DEFAULT_QUERY = "category:promotions"
+# Gmail files many discounts outside Promotions, such as a voucher for completing a survey or
+# a code for the next stay in a message from a host. It ignores the % sign, and "off" alone
+# matches far too much, so the common percentages are spelled out.
+DEFAULT_QUERY = (
+    "category:promotions OR "
+    "subject:(gift OR bonus OR reward OR offer OR off) OR "
+    'voucher OR coupon OR discount OR "promo code" OR '
+    '"5% off" OR "10% off" OR "15% off" OR "20% off" OR "25% off" OR '
+    '"30% off" OR "40% off" OR "50% off"'
+)
 LIST_CHUNK = 500
 FETCH_CHUNK = 50
-HEAD_CHARS = 4000
+HEAD_CHARS = 20_000
 FINE_PRINT_CHARS = 2000
 
 SECOND_LEVEL_LABELS = {
@@ -79,15 +89,14 @@ LIST_ENTRY = re.compile(r'^\((?P<flags>[^)]*)\) (?:"[^"]*"|NIL) (?P<name>.+)$')
 class Ref:
     uid: str
     id: str
-    thread_id: str
     received: datetime
 
 
 @dataclass
 class Email:
     id: str
-    thread_id: str
     sender: str
+    address: str
     domain: str
     subject: str
     received: str
@@ -109,7 +118,7 @@ class Mailbox:
         refs = []
         for start in range(0, len(uids), LIST_CHUNK):
             chunk = ",".join(uids[start : start + LIST_CHUNK])
-            status, data = self.imap.uid("FETCH", chunk, "(X-GM-MSGID X-GM-THRID INTERNALDATE)")
+            status, data = self.imap.uid("FETCH", chunk, "(X-GM-MSGID INTERNALDATE)")
             check(status, data)
             refs.extend(parse_ref(line) for line in data if isinstance(line, bytes))
         return refs
@@ -180,13 +189,11 @@ def parse_ref(line: bytes) -> Ref:
     text = line.decode()
     uid = re.search(r"UID (\d+)", text).group(1)
     message_id = int(re.search(r"X-GM-MSGID (\d+)", text).group(1))
-    thread_id = int(re.search(r"X-GM-THRID (\d+)", text).group(1))
     internal_date = re.search(r'INTERNALDATE "([^"]+)"', text).group(1).strip()
 
     return Ref(
         uid=uid,
         id=format(message_id, "x"),
-        thread_id=format(thread_id, "x"),
         received=datetime.strptime(internal_date, "%d-%b-%Y %H:%M:%S %z"),
     )
 
@@ -198,13 +205,22 @@ def parse_email(raw: bytes, ref: Ref) -> Email:
 
     return Email(
         id=ref.id,
-        thread_id=ref.thread_id,
         sender=f"{name} <{address}>" if name else address,
+        address=address.lower(),
         domain=registered_domain(address),
         subject=subject,
         received=ref.received.date().isoformat(),
         text=trim(body_text(message)),
     )
+
+
+def message_link(account: str, message_id: str) -> str:
+    """
+    Opens the email itself in Gmail. The address in the path picks the right account
+    when several are signed in.
+    """
+    user = parse.quote(account, safe="@")
+    return f"https://mail.google.com/mail/u/{user}/#all/{message_id}"
 
 
 def registered_domain(address: str) -> str:

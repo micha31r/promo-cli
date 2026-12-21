@@ -9,6 +9,7 @@
 These apply to every language in the repo. The goal is code that a colleague can read and review quickly, with nothing in it that the app does not need.
 
 - Wrap lines at 100 characters, and wrap sooner when one entry per line reads better.
+- Wrap prompt files at 80 characters.
 - Put one statement on each line.
 - Separate the steps of a function with a blank line, such as reading the input, querying and building the reply.
 - Write an object or array with three or more entries one entry per line, even when it would fit on one line. Keep one or two short entries on one line.

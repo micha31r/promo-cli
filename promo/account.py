@@ -10,7 +10,7 @@ import keyring
 from keyring.errors import KeyringError
 from rich.markup import escape
 
-from promo import extract, fx, gmail, output, store
+from promo import claude, fx, gmail, output, store
 from promo.output import NAME
 
 KEYRING_SERVICE = "promo-cli"
@@ -132,8 +132,8 @@ def setup(days: int) -> int | None:
 def check_claude() -> bool:
     try:
         with output.status("Checking Claude Code"):
-            extract.run_claude("Reply with the word OK.")
-    except extract.ClaudeError as error:
+            claude.run_claude("Reply with the word OK.")
+    except claude.ClaudeError as error:
         output.fail(f"Claude Code didn't respond: {escape(str(error))}", INDENT)
         output.note("Log in by running `claude`, then run `promo setup` again.", INDENT + 2)
         return False

@@ -6,10 +6,10 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
-from promo.gmail import Email
+from promo.gmail import Email, message_link
 
-# Saved offers from an older version lack fields that filters rely on.
-VERSION = 2
+# Offers saved by an older version have fields in shapes that filters can't read.
+VERSION = 5
 
 
 class StoreBusy(Exception):
@@ -76,12 +76,18 @@ def add_batch(
     data: dict,
     emails: list[Email],
     results: dict[str, list[dict]],
+    removed: list[dict],
     today: date,
 ) -> tuple[int, list[str]]:
     """
-    Add the offers Claude found and mark those emails as read. Returns how many offers
-    were found and the ids of emails Claude skipped, which stay unread.
+    Add the offers Claude found, remove the saved ones it replaced or found had ended, and
+    mark those emails as read. Returns how many offers were found and the ids of emails
+    Claude skipped, which stay unread.
     """
+    data["offers"] = [
+        offer for offer in data["offers"] if not any(offer is old for old in removed)
+    ]
+
     found = 0
     skipped = []
     for email in emails:
@@ -94,9 +100,9 @@ def add_batch(
             data["offers"].append(
                 {
                     **offer,
-                    "domain": email.domain,
+                    "sender": email.address,
                     "email_id": email.id,
-                    "thread_id": email.thread_id,
+                    "gmail_link": message_link(data["account"], email.id),
                     "subject": email.subject,
                     "received": email.received,
                 }
@@ -114,18 +120,19 @@ def active(offers: list[dict], today: date) -> list[dict]:
 
 def dedupe(offers: list[dict]) -> list[dict]:
     """
-    Keep the newest copy of each offer: the same code from the same store, or the same
-    title when there is no code.
+    Keep the newest copy of each offer with the same store, title and code. Claude merges
+    reworded repeats, so two titles that share a code are different deals.
     """
     newest = {}
     for offer in sorted(offers, key=lambda offer: offer["received"]):
-        if offer["code"]:
-            key = (offer["domain"], "code", offer["code"].upper())
-        else:
-            key = (offer["domain"], "title", re.sub(r"[^a-z0-9]+", " ", offer["title"].lower()))
+        key = (
+            offer["store"].lower(),
+            re.sub(r"[^a-z0-9]+", " ", offer["title"].lower()),
+            (offer["code"] or "").upper(),
+        )
         newest[key] = offer
     return list(newest.values())
 
 
 def store_count(offers: list[dict]) -> int:
-    return len({offer["domain"] for offer in offers})
+    return len({offer["store"].lower() for offer in offers})
