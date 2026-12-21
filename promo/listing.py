@@ -100,13 +100,13 @@ class Filters:
 
 def store_labels(offers: list[dict]) -> dict[str, str]:
     """
-    Name each sender after the store name Claude used most often for it, since separate
-    runs can name the same store differently.
+    Map each store name to its most common spelling, since separate runs can write "NIKE"
+    and "Nike". One sender can have several stores, such as a newsletter passing on deals.
     """
     names = defaultdict(Counter)
     for offer in offers:
-        names[offer["sender"]][offer["store"] or offer["sender"]] += 1
-    return {sender: counter.most_common(1)[0][0] for sender, counter in names.items()}
+        names[plain(offer["store"])][offer["store"]] += 1
+    return {name: counter.most_common(1)[0][0] for name, counter in names.items()}
 
 
 def prepare(
@@ -130,7 +130,7 @@ def prepare(
         prepared.append(
             {
                 **offer,
-                "store": labels[offer["sender"]],
+                "store": labels[plain(offer["store"])],
                 "currency": own_currency if has_amount else None,
                 "amount_off_main": range_to_main(
                     offer["amount_off"],

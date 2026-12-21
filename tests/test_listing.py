@@ -65,6 +65,17 @@ def test_prepare_converts_amounts_and_names_each_store_consistently():
     assert prepared[0]["days_left"] == 5
 
 
+def test_prepare_keeps_the_stores_of_one_sender_apart():
+    offers = [
+        offer(store="Mobbin", sender="team@recent.design"),
+        offer(store="Framer", sender="team@recent.design"),
+    ]
+
+    prepared = listing.prepare(offers, "NZD", RATES, TODAY)
+
+    assert [item["store"] for item in prepared] == ["Mobbin", "Framer"]
+
+
 def test_filters_on_percent_amount_and_spend():
     offers = [
         offer(title="30-50% off", percent_off=span(30, 50)),
